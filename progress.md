@@ -35,6 +35,8 @@ Run folders (under `runs/`):
 
 ## Phase 2 — profile-driven placement
 
+The checklist below is the October planning snapshot. See [the Phase 2 handoff](paper/phase2/README.md) for the implemented policy, later experiments, and their measured results.
+
 | Requirement | Status | Notes |
 |---|---|---|
 | Placement policy (lookup table / perf model) | ❌ | Inputs: prompt length, candidate count, device queue state, transfer cost, model residency, memory |

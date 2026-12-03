@@ -15,7 +15,38 @@ Query → S1 embed → vector search → S2 rerank → S3 generate
 
 Each model is loaded once on one device; requests are not routed per query.
 
-**Status:** Phase 1 (measurement and profiling) is done. Phase 2 (placement policy, due Dec 10, 2026) has not started.
+**Status:** Phase 1 profiling and the Phase 2 placement experiments have run on the ASUS NUC 16 Pro. The final comparison completed 56 development and 60 held-out trials. On 100 fresh HotpotQA questions the policy reached 81.5% supporting-passage recall versus 75.5% for the development-selected fixed split. [Per-workload results](paper/phase2/data/DEC02_RESULTS.md).
+
+## Phase 2 placement
+
+See the [Phase 2 experiments, results and reproduction instructions](paper/phase2/README.md) for the whole-stage experiments, split reranker, and comparison against the best fixed placement.
+
+`scripts/placement.py` chooses a deployment once per workload, before model initialization. Embedding and generation use the iGPU, exact search uses the CPU, and the reranker scores 20 passages and keeps three. The frozen rules and the calibration fitted on development questions are in `phase2_profile.json`.
+
+| Scenario | Reranking placement |
+|---|---|
+| One client (`sequential`) | Send the two longest tokenized pairs to the NPU and the other 18 to the iGPU. Calibrate the two NPU scores, then recheck offloaded passages close to the third-place cutoff on the iGPU. |
+| Two closed-loop clients (`two-client`) | Send the two shortest pairs to the NPU and the other 18 to the iGPU. Merge the scores in original candidate order. |
+| Poisson arrivals (`bursty`) | Default to all-iGPU. The November 29 bursty experiment compared all-iGPU with a four-passage NPU placement. The December comparison evaluates both 18/2 alternatives at each rate. |
+
+Inspect a decision on any machine:
+
+```bash
+python3 scripts/placement.py --scenario two-client --show
+```
+
+On the configured lab NUC, run matched policy and fixed trials during a reserved session:
+
+```bash
+for strategy in policy gpu 2-short-fixed-raw 2-long-fixed-boundary; do
+  .venv/bin/python scripts/placement.py --scenario two-client --strategy "$strategy" \
+    --split dev --n 60 --seed 1 --out "runs/phase2-comparison/dev-two-client-${strategy}-1.jsonl"
+done
+```
+
+Repeat with `--scenario sequential` and `--scenario bursty --rate 1.0` or `--rate 2.5`, using distinct output paths and matched seeds. Vary the execution order across rounds. Select one fixed strategy across the predeclared workload mix on development data before scoring held-out questions. Each file records the policy decision time once per trial (repeated as metadata), device execution, stage setup, latency, memory, quality, and throughput. These resident-model measurements select once at startup. Each run requires a new output file.
+
+The runner uses the repository's configured corpus and `dev` / `eval` question sets. The November 29 study used its own 200-question HotpotQA set with an expanded index. A run on the default `eval` set is a separate evaluation; it does not reproduce that specific cohort.
 
 ## Phase 1 results
 

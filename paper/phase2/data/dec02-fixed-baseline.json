@@ -1,0 +1,47 @@
+{
+  "winner": "5-short-adaptive-raw",
+  "candidates": {
+    "gpu": {
+      "relative_p95": 1.0,
+      "worst_recall_delta": 0.0,
+      "worst_f1_delta": 0.0,
+      "eligible": true
+    },
+    "2-short-fixed-raw": {
+      "relative_p95": 1.0063255252954961,
+      "worst_recall_delta": 0.01666666666666672,
+      "worst_f1_delta": 0.02209218559218562,
+      "eligible": true
+    },
+    "2-long-fixed-boundary": {
+      "relative_p95": 0.9873702020884367,
+      "worst_recall_delta": 0.0,
+      "worst_f1_delta": 0.0,
+      "eligible": true
+    },
+    "4-short-packed": {
+      "relative_p95": 1.091163173616684,
+      "worst_recall_delta": 0.0,
+      "worst_f1_delta": 0.0,
+      "eligible": true
+    },
+    "5-short-adaptive-raw": {
+      "relative_p95": 0.969747975352017,
+      "worst_recall_delta": 0.01666666666666672,
+      "worst_f1_delta": 0.01992075410617611,
+      "eligible": true
+    },
+    "8-short-fixed-raw": {
+      "relative_p95": 0.9658284208595019,
+      "worst_recall_delta": -0.033333333333333326,
+      "worst_f1_delta": -0.04296596072383835,
+      "eligible": false
+    },
+    "10-short-fixed-raw": {
+      "relative_p95": 0.9193099962238174,
+      "worst_recall_delta": -0.06666666666666665,
+      "worst_f1_delta": -0.012227731679019666,
+      "eligible": false
+    }
+  }
+}

@@ -1,0 +1,65 @@
+[
+  {
+    "x": "GPU-20-256",
+    "y": "GPU-20-256rev",
+    "pairs": 6000,
+    "mae": 0.0,
+    "p95_abs": 0.0,
+    "median_within_query_corr": 1.0,
+    "correlation": 1.0
+  },
+  {
+    "x": "GPU-20-256",
+    "y": "GPU-15-256",
+    "pairs": 6000,
+    "mae": 0.0,
+    "p95_abs": 0.0,
+    "median_within_query_corr": 1.0,
+    "correlation": 1.0
+  },
+  {
+    "x": "GPU-20-256",
+    "y": "GPU-5-256",
+    "pairs": 6000,
+    "mae": 0.0,
+    "p95_abs": 0.0,
+    "median_within_query_corr": 1.0,
+    "correlation": 1.0
+  },
+  {
+    "x": "NPU-5-128",
+    "y": "NPU-5-128rev",
+    "pairs": 692,
+    "mae": 1.1954991776130104,
+    "p95_abs": 6.162109374999984,
+    "median_within_query_corr": 0.9854842410576004,
+    "correlation": 0.6679314285519354
+  },
+  {
+    "x": "GPU-5-256",
+    "y": "GPU-5-128",
+    "pairs": 692,
+    "mae": 0.0,
+    "p95_abs": 0.0,
+    "median_within_query_corr": 1.0,
+    "correlation": 0.9999999999999999
+  },
+  {
+    "x": "GPU-5-128",
+    "y": "NPU-5-128",
+    "pairs": 692,
+    "mae": 1.4279272324712462,
+    "p95_abs": 6.266660928726192,
+    "median_within_query_corr": 0.502324356022626,
+    "correlation": 0.6930338415103182
+  },
+  {
+    "x": "NPU-1-256",
+    "y": "GPU-20-256",
+    "pairs": 6000,
+    "mae": 4.887296608844151,
+    "p95_abs": 10.352588403224946,
+    "median_within_query_corr": 0.17675452902414263,
+    "correlation": 0.21381294885988852
+  }
+]

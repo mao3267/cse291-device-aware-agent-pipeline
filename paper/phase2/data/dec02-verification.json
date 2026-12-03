@@ -1,0 +1,12 @@
+{
+  "fixed_strategy": "5-short-adaptive-raw",
+  "development_trials": 56,
+  "evaluation_trials": 60,
+  "development_questions": 60,
+  "fresh_questions": 100,
+  "evaluation_measurements": 6000,
+  "dev_measurements": 3360,
+  "paired_question_order_and_candidate_ids_verified": true,
+  "equal_weight_mean_paired_p95_change_pct": 0.748312100125173,
+  "equal_weight_mean_paired_qps_change_pct": 2.3793287206393545
+}

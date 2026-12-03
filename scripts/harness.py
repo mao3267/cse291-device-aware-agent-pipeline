@@ -144,16 +144,16 @@ def stage_S3(a, w):
 
 
 # ---------------------------------------------------------------- end to end
-def e2e(a, w):
+def e2e(a, w, *, reranker_factory=None, questions=None, index_factory=None, trace_ranking=False):
     m = dict(kv.split("=") for kv in a.map.split(","))
     mon = ResourceMonitor(interval_s=0.05)
-    idx = Index()
+    idx = (index_factory or Index)()
     emb = Embedder(m["S1"], batch=1, seq=64)
-    rr = Reranker(m["S2"], batch=a.cands, seq=256)
+    rr = (reranker_factory or Reranker)(m["S2"], batch=a.cands, seq=256)
     npu_other = m["S3"] == "NPU" and "NPU" in (m["S1"], m["S2"])
     remote = a.s3_process == "always" or (a.s3_process == "auto" and npu_other)
     llm = (RemoteLLM if remote else LLM)(m["S3"], max_prompt_len=a.max_prompt_len, min_response_len=64)
-    qs = load_questions(a.split)[:a.n]
+    qs = (load_questions(a.split) if questions is None else questions)[:a.n]
     mode = a.arrival or ("overlap" if a.overlap else "sequential")
     base = dict(exp="e2e", map=a.map, split=a.split, cands=a.cands, topn=a.topn,
                 overlap=a.overlap, round=a.round, mode=mode, s3_process=remote, clients=a.clients, rate=a.rate,
@@ -176,6 +176,8 @@ def e2e(a, w):
                      recall_top=len(gold & set(top)) / len(gold),
                      bytes_qvec=v.nbytes, bytes_cand_text=sum(len(t.encode()) for t in ctext),
                      bytes_prompt=len(prompt.encode()))
+        if trace_ranking:
+            times.update(candidate_ids=cand, top3_ids=top)
         return t0, times, prompt
 
     def back(i, q, t0, times, prompt):

@@ -1,0 +1,15 @@
+{
+  "source_run": "2026-11-29_0341_phase2-score-study",
+  "frozen_policy": {
+    "sequential": "2-long-fixed-boundary",
+    "two-client": "2-short-fixed-raw"
+  },
+  "bursty_default": "gpu",
+  "packed_slots": [0, 2, 4, 7],
+  "packed_width": 10,
+  "boundary_calibration": {
+    "slope": 0.8982693933420645,
+    "intercept": -0.5021730635674411,
+    "radius": 1.102441165808603
+  }
+}
