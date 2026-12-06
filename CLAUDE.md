@@ -26,10 +26,17 @@ so nothing lands in `~/.cache/huggingface`.
 
 - Proposal: `proposal.md` (Option 2). RAG only — the Whisper/Stable Diffusion
   alternative was dropped; do not reintroduce it.
-- Pipeline: `Query → S1 embed (bge-small-en-v1.5) → vector search → S2 rerank (bge-reranker-base) → S3 generate (Qwen2.5-1.5B-Instruct, 3B as sensitivity)`.
-- Goal: per-stage CPU / iGPU / NPU profiles (Phase 1), then a profile-driven
-  stage→device mapping vs. single-device baselines and an exhaustive oracle (Phase 2).
+- Pipeline: `Query → S1 embed (bge-small-en-v1.5) → vector search → S2 rerank (bge-reranker-base) → S3 generate (Qwen2.5-1.5B-Instruct, symmetric INT4)`.
+- Phase 1 measured all 27 whole-stage placements on the ASUS NUC 16 Pro. Phase 2 used those profiles to narrow the decision to reranking and tested one placement per workload against fixed alternatives.
 - Deadlines: **Phase 1 — Nov 4** (extended from Oct 28), Phase 2 / final report — Dec 10 (2026).
+
+## Current handoff (December 5, 2026)
+
+The final comparison is complete. The [placement runner](scripts/placement.py) keeps embedding and generation on the iGPU and retrieval on the CPU. For one client it offloads the two longest reranking pairs to the NPU and rechecks scores near the cutoff. For two clients it offloads the two shortest. Both Poisson workloads use all-iGPU reranking. The [frozen profile](phase2_profile.json) stores those choices and the score calibration.
+
+The campaign comprised 56 development trials and 60 held-out trials. On 100 fresh HotpotQA questions the policy and all-iGPU both achieved 81.5% Recall@3. The development-selected 15/5 split achieved 75.5%. Against 15/5 the policy averaged 2.38% higher throughput and 0.75% longer p95. The [experiment guide](results/phase2/README.md) gives the per-workload comparisons, reproduction commands and original NUC run locations.
+
+The [final report PDF](paper/final/final_report.pdf) includes the GitHub URL on page one. See the [progress tracker](progress.md) for submission status. The notes below preserve the environment and measurements recorded during Phase 1.
 
 ## Machine facts (verified 2026-10-27, supersede the global file)
 
@@ -38,9 +45,7 @@ so nothing lands in `~/.cache/huggingface`.
 - 96 GB DDR5 shared by CPU, iGPU, NPU (bandwidth contention is in scope).
 - iGPU compute **is** installed (Level Zero + OpenCL, `intel-opencl-icd 26.18`).
 - NPU user-space **is** installed (`intel-level-zero-npu 1.33`). OpenVINO lists CPU, GPU, NPU.
-- Disk: `/` has **~38 GB free (2026-10-28; was 8.6 GB on 10-27)**. Check `df -h /` before any download or export.
-  `/data/scratch` holds ~64 GB (pre-existing, not yet reviewed, not this project's) — the obvious
-  place to reclaim space, but ask the user before clearing it.
+- The October 28 disk check found about 38 GB free on `/`. Shared-disk pressure interrupted the December controller. Check current free space before a new NUC run and keep project outputs under the team directory.
 
 ## Environment
 
@@ -154,27 +159,25 @@ so nothing lands in `~/.cache/huggingface`.
     always runs S1 at batch 1; passages were embedded offline by `build_index.py` (not timed).
 - llama.cpp Vulkan, Qwen2.5-3B Q4_K_M: pp256 ≈ 377 t/s, tg32 ≈ 14.5 t/s.
 
-## TODO before Phase 1 profiling
+## Phase 1 implementation record
 
 - [x] Download + export bge-small-en-v1.5 and bge-reranker-base to OV IR (FP16).
 - [x] Export Qwen2.5-1.5B to INT4 symmetric OV IR; NPU now correct.
-- [ ] Export Qwen2.5-3B INT4 sym (needs ~6 GB of source weights in the HF cache — free disk first).
+- The proposed OpenVINO 3B sensitivity study was deferred. Both project phases used the 1.5B generator for matched placement comparisons.
 - [x] Fetch Wikipedia passages, SQuAD v1.1, HotpotQA → `rag-corpus/v1`.
 - [x] matplotlib installed in `.venv` (vector index: numpy brute force).
 - [x] Passage index `datasets/rag-corpus-index/v1_bge-small-fp16_seq256` (`scripts/build_index.py`).
 - [x] Pipeline runner + harness (`scripts/harness.py`), smoke-tested on all three devices.
-- [x] Full Phase 1 matrix: `runs/2026-10-27_155708_wuklab-NUC16_phase1/` (15:57–18:28), analysis in its
+- [x] Initial Phase 1 sweep: `runs/2026-10-27_155708_wuklab-NUC16_phase1/` (15:57–18:28), analysis in its
   `analysis/` (read `analysis/NOTES.md` first). S3 sweep re-done with fresh prompts per rep:
   `runs/2026-10-27_182944_wuklab-NUC16_phase1-s3-fresh-prompts/`.
-  Design decision (user, 2026-10-27): **S3 fixed on iGPU** for e2e; e2e = 9 mappings
+  In this first sweep, **S3 was fixed on iGPU** for the nine main end-to-end mappings
   (S1, S2 ∈ CPU/GPU/NPU; S3=GPU) × sequential/overlap × 3 interleaved rounds + all-CPU/all-NPU refs.
 - [x] Harness extended (2026-10-28): memory peaks, activity-based placement, S1/S2 transfer breakdown,
   `--cold`, closed/Poisson arrivals, `contend` (GIL vs memory contention). Smoke-tested on all devices.
 - [x] Phase 1 supplement: `runs/2026-10-28_212940_wuklab-NUC16_phase1-supplement/` (findings above).
 - [x] Phase 1 writeup (due Nov 4): `paper/phase1_4page/`.
-- [ ] Phase 2 idea: S2 length-bucketed sub-batches — sort the 20 candidates by length, split into
-  2–3 sub-batches with pre-compiled static shapes (e.g. 128 + 256). Up to ~30% less S2 time, NPU-compatible;
-  cost = extra compiles per shape. Re-run the seq check in a proper run folder before reporting numbers.
+- [x] November follow-up runs completed the [27 whole-stage mappings](results/phase1/coverage_full.csv). Phase 2 then tested reranking pairs grouped by length, including the 15/5 split with 128- or 256-token shapes per branch. The final 18/2 policies use 256-token shapes.
 
 ## Paths
 
@@ -182,7 +185,7 @@ Everything is under `/data/project-01/`. Heavy state is gitignored.
 
 | What | Where (relative to project root) | Git | Rule |
 |---|---|---|---|
-| Code, docs, config | `scripts/`, `config.yaml`, `proposal.md`, `CLAUDE.md` | yes | normal commits |
+| Code, docs, config | `scripts/`, `paper/`, `results/`, `config.yaml`, `phase2_profile.json`, project Markdown files | yes | normal commits |
 | Python venv | `.venv/` | no | recreate in place |
 | Model weights / exports | `models/<name>/` | no | append only; delete only with user confirmation |
 | Datasets | `datasets/rag-<name>/` | no | append only; rebuild = new version dir |
@@ -198,8 +201,8 @@ Everything is under `/data/project-01/`. Heavy state is gitignored.
 | S2 rerank | `bge_reranker_base_ov_fp16` (557 MB) | BAAI/bge-reranker-base, `text-classification` |
 | S3 generate | `qwen25_1_5b_ov_int4_sym_cw` (870 MB) | Qwen/Qwen2.5-1.5B-Instruct |
 
-Datasets (under `datasets/`): `rag-squad/raw` (SQuAD v1.1 train+dev parquet),
-`rag-hotpotqa/raw` (HotpotQA distractor dev parquet), `rag-corpus/v1` built by
+Datasets (under `datasets/`): `rag-squad/raw/plain_text/` (SQuAD v1.1 train+dev parquet),
+`rag-hotpotqa/raw/distractor/` (HotpotQA distractor dev parquet), `rag-corpus/v1` built by
 `scripts/build_corpus.py` (seed 0): **25,880 Wikipedia passages** (all SQuAD
 train+dev paragraphs + the 10 paragraphs of each sampled HotpotQA question),
 500 SQuAD-dev questions (1 gold pid each), 500 HotpotQA held-out questions
@@ -212,9 +215,13 @@ on 2026-10-27 (same filesystem, plain `mv`; contents unchanged).
 
 | Path | What |
 |---|---|
-| `config.yaml` | All paths (absolute, all under `/data/project-01`), model names, dataset locations, corpus params. Scripts read only this. |
+| `config.yaml` | All paths (absolute, all under `/data/project-01`), model names, dataset locations, corpus parameters. Phase 2 reads the routing rules from `phase2_profile.json`. |
 | `scripts/build_corpus.py` | Raw SQuAD/HotpotQA → `rag-corpus/<ver>`. Refuses to overwrite. |
-| `scripts/rag_common.py` | Shared pipeline code: config loading, static-shape encoders (S1/S2), numpy index, LLM (S3), EM/F1, `new_run_dir()`. Each model is loaded once on one device. |
+| `scripts/rag_common.py` | Shared pipeline code: config loading, static-shape encoders (S1/S2), numpy index, LLM (S3), EM/F1, `new_run_dir()`. The Phase 2 runner supplies its own split reranker. |
+| `scripts/placement.py`, `phase2_profile.json` | Workload selector, fixed strategies, split reranker and frozen calibration. |
+| `scripts/placement_cohort.py`, `scripts/compare_placement.py`, `scripts/report_placement.py` | Prepare the held-out cohort, run matched trials and regenerate the verification record and result tables from request logs. |
+| `results/phase1/`, `results/phase2/` | Whole-stage placement measurements, Phase 2 experiment guide and published comparisons. |
+| `paper/final/` | Final report source and PDF. |
 | `scripts/build_index.py` | Embeds every corpus passage (`title: text`, seq 256, CLS+L2) → `datasets/<index>/` (`emb.npy`, `pids.npy`, `manifest.json`). Refuses to overwrite. |
 | `scripts/harness.py` | `stage S1/S2/S3 [--cold]` sweeps; `e2e --map S1=..,S2=..,S3=.. [--overlap \| --arrival closed --clients N \| --arrival poisson --rate R]`; `contend` (S3 victim vs S2 aggressor, thread or process). JSONL rows with env info, `EXECUTION_DEVICES`, memory peaks, device activity, S1/S2 breakdown; rep −1 = cold. Default `--out` is `scratch/`. |
 | `scripts/run_phase1.sh` | Full Phase 1 matrix into a new `runs/<date>_<host>_phase1/` with config, git rev, pip freeze. |
@@ -252,17 +259,9 @@ smoke test; FP32 encoders, see its README) and
 11,836-passage corpus, old harness code). That scratch folder was deleted on
 2026-10-27 with user confirmation (superseded; freed ~2.1 GB).
 
-## Phase 1c (planned 2026-11-01, starts 17:00 PST)
+## Phase 1c and 1d coverage (November 2026)
 
-`scripts/run_phase1c.sh` fills gaps in Phase 1/1b: (A) RAG prompt size, top-1 and top-8
-passages (`harness.py e2e --topn N --max-prompt-len L`, new flag, default 1024 keeps old
-behaviour; top-8 prompts are ~1.4-1.6k tokens, use 3072 for S3=NPU); (B) the 18 mappings
-with S3 on CPU/NPU, so all 27 are covered; (C) Poisson load sweep up to and past capacity
-for 4 mappings, 3 interleaved rounds, plus closed-loop clients for the two S3=NPU
-mappings. Run folder `runs/<date>_<host>_phase1c-load-coverage/` (analysis via
-`scripts/analyze_phase1c.py RUN [EXTRA_RUN ...]`, merge the Phase 1 run for the 27-row
-table). Expected ~4-5 h. Another project (project-04, fleetserve) was using CPU on this
-machine when it was planned; check `env_start.txt` / per-row load1 before trusting numbers.
+Phase 1c extended the prompt-size tests to one and eight passages, tested CPU and NPU generation, and swept Poisson loads up to 3 requests/s. Phase 1d reran the affected NPU mappings using the separate-process workaround below. The [combined coverage table](results/phase1/coverage_full.csv) contains all 27 mappings. The [Phase 1 report](paper/phase1_4page/phase1_report.pdf) gives the load and top-N results.
 
 ## NPU: two models in one process break (found 2026-11-02)
 
@@ -278,7 +277,7 @@ and S1/S2 also NPU); adds a queue round trip, recorded as ipc_ms. Re-run: script
 
 ## Phase 1 report (2026-11-02)
 
-The current report is `paper/phase1_4page/phase1_report.{tex,pdf}` (4 pages), built from the 5-page
+The Phase 1 report is `paper/phase1_4page/phase1_report.{tex,pdf}` (4 pages), built from the 5-page
 draft below: it adds recall@3/F1 to the e2e table and the top-N quality result, merges the support and
 cost tables, and drops the S1/S2 figure. The 5-page draft is `paper/merged/phase1_report.{tex,pdf}`
 (figs in paper/merged/figs/), committed c68b968. It merges Jonas's draft with the first draft (methodology, support matrix, device-preference

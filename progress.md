@@ -4,13 +4,16 @@ Spec: CSE 291A "Option 2: CPU/GPU/NPU-Aware Agent Pipelines" (Phase 1 due **Nov 
 report due **Dec 10**, 2026). This file tracks every requirement in the spec: status, evidence, and
 what is left. Update it together with `CLAUDE.md` whenever a run finishes or a gap closes.
 
-Status: ✅ done · 🔄 running / measured but not yet analyzed · ⚠️ partial · ❌ not started · ⏭️ skipped by decision
+**Status on December 6, 2026.** Phase 1 profiling and the Phase 2 placement evaluation are complete on the ASUS NUC 16 Pro. The final report and supporting measurements are ready for submission.
 
-Run folders (under `runs/`):
+## Phase 1 run folders on the NUC
+
 - **P1** = `2026-10-27_155708_wuklab-NUC16_phase1` — stage sweeps + 9-mapping e2e (seq/overlap, 3 rounds).
 - **S3R** = `2026-10-27_182944_wuklab-NUC16_phase1-s3-fresh-prompts` — S3 sweep, fresh prompt per rep.
 - **P1b** = `2026-10-28_212940_wuklab-NUC16_phase1-supplement` — ✅ 21:29–22:46, no errors
   (`scripts/run_phase1b.sh`): memory, placement, breakdown, true cold, concurrency, contention. Findings in `CLAUDE.md`.
+
+The November coverage runs completed the remaining configurations, including the separate-process workaround for NPU generation. The [27-row placement table](results/phase1/coverage_full.csv) and [Phase 1 report](paper/phase1_4page/phase1_report.pdf) collect the results across runs.
 
 ## Phase 1 — measurement and profiling
 
@@ -19,9 +22,9 @@ Run folders (under `runs/`):
 | Pipeline with ≥ 2 meaningful stages | ✅ | S1 embed → search → S2 rerank → S3 generate | — |
 | Profile supported stages on every device | ✅ | P1, S3R: 3 stages × CPU/GPU/NPU | — |
 | Vary prompt / output length | ✅ | S3: prompt 256/1k/4k × out 32/128/256 (GPU), out 128 (CPU/NPU) | — |
-| Vary batch size | ⚠️ | S1 batch 1/8/32 = **queries** per call; e2e always uses batch 1 | Optional: passage-embedding batch (indexing workload) |
+| Vary batch size | ✅ | S1 processed 1, 8 and 32 queries per call. End-to-end serving used one query per embedding call. | Offline passage indexing was outside the serving benchmark. |
 | Vary candidate count | ✅ | S2: 10/50/100 (P1), 10/20/50/100 (P1b) | — |
-| Vary concurrent requests | ✅ | P1b: closed-loop 1/2/4 clients, Poisson 1.0/1.5/2.0/2.3 q/s, 3 mappings × 2 rounds. Capacity all-GPU 2.38 q/s, S2=NPU 2.49. Light load → all-GPU has lower latency; heavy load (≥ 2 q/s) → S2 on NPU | — |
+| Vary concurrent requests | ✅ | Closed-loop tests used 1, 2 and 4 clients. Whole-stage NPU reranking reached 2.45–2.49 requests/s versus 2.38 for all-iGPU under closed-loop load. The Poisson sweep found similar capacity near 2.4 requests/s. | The Phase 2 tests below evaluate the high-load rule on new questions. |
 | Per-stage and e2e latency | ✅ | P1 stage tables + e2e per-stage timing | — |
 | Throughput | ✅ | e2e qps; S3 tok/s | — |
 | Memory | ✅ | P1b `memory_load.csv`, `e2e_memory.csv`: S2 GPU 0.6–1.3 GB GTT, S2 NPU 0.63–0.98 GB, S3 GPU 1.0 GB, S3 NPU 1.35–2.03 GB (grows with MAX_PROMPT_LEN); e2e process 1.7–2.4 GB RSS | — |
@@ -35,33 +38,23 @@ Run folders (under `runs/`):
 
 ## Phase 2 — profile-driven placement
 
-The checklist below is the October planning snapshot. See [the Phase 2 handoff](paper/phase2/README.md) for the implemented policy, later experiments, and their measured results.
+| Requirement | What we implemented and measured |
+|---|---|
+| Profile-driven placement | The runner reads a frozen profile and selects once before loading the models. Embedding and generation use the iGPU. Exact retrieval uses the CPU. The reranker sends the two longest of 20 pairs to the NPU for one client, the two shortest for two clients, and uses the iGPU for all 20 under Poisson arrivals. [Runner](scripts/placement.py) · [profile](phase2_profile.json) |
+| Fixed baselines | On 60 SQuAD questions, seven fixed implementations covered six split sizes in each of four workloads over two seeds (56 trials). The 15 iGPU / 5 NPU split had the lowest mean relative p95 among placements that met the recall and F1 thresholds in every workload. [Development selection](results/phase2/dec02-fixed-baseline.json) |
+| New questions and concurrent load | The policy, all-iGPU, both fixed 18/2 methods and fixed 15/5 ran on 100 fresh HotpotQA questions with one client, two clients, and Poisson arrivals at 1.0 and 2.5 requests/s. Three paired seeds gave 60 trials and 6,000 timed requests. The analysis verified matched request order and retrieved candidate IDs. [Trial counts and verification](results/phase2/dec02-verification.json) |
+| End-to-end costs | Arrival-to-completion timing includes queueing, CPU search, transfers, concurrent reranking, any iGPU recheck, and generation. The models stay resident throughout a trial. Lookup and model setup are reported separately. With two clients the policy's median startup lookup was 771 ns, mean reranker setup was 7.55 s, and peak process memory was 3.16 GiB. [Grouped measurements](results/phase2/dec02-groups.csv) |
+| Performance and output quality | Against fixed 15/5 the policy recovered 81.5% versus 75.5% of supporting passages, with 2.38% higher throughput and 0.75% longer p95 across four equally weighted workloads. All-iGPU also reached 81.5% recall. Against all-iGPU, policy throughput was 1.2% higher with one client and 1.5% higher with two. [Results by workload](results/phase2/DEC02_RESULTS.md) · [paired differences and quality intervals](results/phase2/dec02-policy-comparisons.csv) |
+| Negative results and limitations | Whole-stage NPU offload raised p95 on the November held-out high-load test. More aggressive splits could change the top three passages and lower answer quality. The final study used matched model exports on one NUC, 100 distinct held-out questions and three timing seeds. Energy was unmeasured. [Experiment history](results/phase2/README.md) |
 
-| Requirement | Status | Notes |
-|---|---|---|
-| Placement policy (lookup table / perf model) | ❌ | Inputs: prompt length, candidate count, device queue state, transfer cost, model residency, memory |
-| Baselines: fixed placements, best static config on dev | ⚠️ | P1 e2e has all 9 S1×S2 mappings (S3=GPU) + all-CPU/all-NPU on dev = the baseline set |
-| Evaluate on new workload mixes (HotpotQA held-out, mixed prompt lengths) | ❌ | `--split eval` exists; no mixed workload yet |
-| Concurrent load | ⚠️ | P1b arrival modes (closed/Poisson) work; the crossover (all-GPU at light load, S2=NPU at heavy load) is a policy input |
-| Include switching and transfer overhead | ❌ | P1b breakdown gives the transfer term; switching = model load_s (P1b true cold) |
-| Policy overhead | ❌ | Time the policy decision per query |
-| Idea: S2 length-bucketed sub-batches | ❌ | ~30% of S2 compute is padding (seq check, CLAUDE.md); NPU-compatible |
-| Idea: NPU S3 MAX_PROMPT_LEN per workload class | ❌ | NPU TTFT depends on the compiled MAX_PROMPT_LEN (256-token prompt: 99 ms at 384 vs 374 ms at 4224); P1b measures it |
-| Sensitivity: Qwen2.5-3B | ❌ | Needs INT4-sym export (disk now 38 GB free) |
+The proposed 3B model sensitivity check, a policy that switches the generator's prompt limit, and an exhaustive held-out oracle were outside the final evaluation. The rubric permits a lookup table. The implemented table uses workload class, and tokenized pair lengths determine which passages each branch scores.
 
-## Evaluation and deliverables
+## Deliverables and submission
 
-| Requirement | Status | Notes |
-|---|---|---|
-| e2e latency, throughput | ✅ (dev) | Eval split not run |
-| Memory use | ✅ | P1b |
-| Policy overhead | ❌ | Phase 2 |
-| Output quality | ✅ | EM/F1, recall@20/@3; S2 on NPU lowers recall@3 0.87 → 0.83, F1 0.36 → 0.34 |
-| Model / precision matched across devices | ✅ | Same IRs and shapes on every device; 3B kept separate |
-| Negative results | ✅ | NPU S2 breaks at large shapes (100 cands: 14 s, 21-min compile); NPU changes rerank order; overlap on one device gives ~no gain |
-| Causes of device differences | ✅ | GenAI prefix cache, NPU compile, padding waste, NPU MAX_PROMPT_LEN (TTFT 99.6 vs 366 ms), and **shared-memory contention, not the GIL** (P1b, 3 rounds: GPU decode 14.0 → 22.1 ms/token with NPU rerank in a thread or a process, 14.2 with a tokenize-only thread, 15.2 with CPU rerank; NPU decode 18.6 → 31.5 with GPU rerank) |
-| Deliverables: harness, profiles, policy, pipeline, analysis | ⚠️ | Harness + pipeline in `scripts/` (committed); profiles in run folders; Phase 1 report `paper/phase1_4page/phase1_report.{tex,pdf}` (5-page draft in `paper/merged/`); policy not yet |
+| Deliverable | Location and status |
+|---|---|
+| Profiling harness, profiles and pipeline | [Harness](scripts/harness.py), [pipeline implementation](scripts/rag_common.py), [Phase 1 report](paper/phase1_4page/phase1_report.pdf) and [whole-stage profiles](results/phase1/coverage_full.csv) |
+| Placement policy and evaluation | [Runnable policy](scripts/placement.py), [reproduction instructions and raw run locations](results/phase2/README.md), [trial measurements](results/phase2/dec02-trials.csv) and [analysis script](scripts/report_placement.py) |
+| Final report | [Submission PDF](paper/final/final_report.pdf) and [LaTeX source](paper/final/final_report.tex). The PDF contains four pages of body text, one page of references and the clickable GitHub link on page one. |
 
-## Next steps (in order)
-1. Phase 1 writeup (Nov 4): 4-page version in `paper/phase1_4page/`, built from the 5-page `paper/merged/` draft (adds recall@3/F1 to the e2e table and top-N quality); team review left.
-2. Phase 2: policy design on dev profiles → evaluate on HotpotQA + mixed workloads + concurrent load.
+**Pending as of December 6.** Upload the PDF to the Phase 2 Canvas assignment by **December 10, 2026**. The assignment accepts PDF only and says late submissions are not accepted.

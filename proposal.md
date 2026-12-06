@@ -1,5 +1,7 @@
 # CSE 291A Project Proposal: Profile-Driven Device Placement for a RAG Agent Pipeline (Option 2)
 
+**Original proposal.** The plan below records the original milestones and hypotheses. Phase 1 was later extended to November 4. On the ASUS NUC 16 Pro, the team profiled all 27 whole-stage placements and then evaluated workload-specific reranker splits against fixed baselines. The [progress tracker](progress.md) and [final report](paper/final/final_report.pdf) describe what was implemented and measured.
+
 ## Research Question
 
 An edge agent combines embedding, reranking, and generation, stages that differ in model size, input shape, and data movement. For a single-user edge device with low concurrency, which processor (CPU, iGPU, or NPU) should each pipeline stage run on, and does a heterogeneous stage-to-device mapping beat the best single device? Each model is loaded once on one processor; we do not route different requests to different devices.
