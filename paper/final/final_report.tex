@@ -1,0 +1,205 @@
+% All plots, tables and references are embedded. Compile twice with pdflatex.
+\documentclass[10pt,twocolumn,letterpaper]{article}
+\usepackage[T1]{fontenc}
+\renewcommand{\rmdefault}{ptm}
+\usepackage[letterpaper,total={7in,9in},includefoot,centering,footskip=14pt]{geometry}
+\usepackage{booktabs,tikz}
+\usepackage[protrusion=false]{microtype}
+\usepackage[font=small,labelfont=bf,labelsep=period]{caption}
+\usepackage[hidelinks]{hyperref}
+\setlength{\columnsep}{0.26in}
+\setlength{\parindent}{1em}
+\setlength{\textfloatsep}{11pt plus 2pt minus 2pt}
+\setlength{\abovecaptionskip}{5pt}
+\setlength{\emergencystretch}{0.7em}
+\definecolor{inkblue}{RGB}{29,76,109}
+\definecolor{graphgray}{RGB}{93,98,103}
+\newcommand{\lead}[1]{\textbf{#1.}\enspace}
+\title{\vspace{-1.5em}\bfseries CPU/GPU/NPU-Aware Placement for Retrieval-Augmented\\Question Answering on an Edge Machine}
+\author{Ting-Yu Yu \qquad Cheng-Yang Wu \qquad Jonas Tsai \qquad Vincent Chen}
+\date{University of California San Diego \enspace$\cdot$\enspace CSE 291A, Fall 2026\\[3pt]
+{\normalsize\urlstyle{same}\url{https://github.com/mao3267/cse291-device-aware-agent-pipeline}}}
+\hypersetup{pdftitle={CPU/GPU/NPU-Aware Placement for Retrieval-Augmented Question Answering on an Edge Machine},pdfauthor={Ting-Yu Yu, Cheng-Yang Wu, Jonas Tsai, Vincent Chen}}
+\makeatletter
+\renewcommand\section{\@startsection{section}{1}{0pt}{-2.0ex plus -.4ex}{.8ex plus .2ex}{\normalfont\large\bfseries\raggedright}}
+\makeatother
+\raggedbottom
+\begin{document}
+\maketitle
+\begin{abstract}
+An integrated GPU (iGPU) can embed a query, rerank passages, and generate an answer on a single edge machine. When does assigning part of that work to the neural processing unit (NPU) help? We profiled all 27 whole-stage placements on an ASUS NUC 16 Pro and found the highest sequential throughput with all three models on the iGPU. We then built a workload-specific policy that can divide 20 reranking candidates between the iGPU and NPU. On 100 fresh HotpotQA questions, the policy recovered 81.5\% of the supporting passages in its top three. A fixed split selected on development data recovered 75.5\%. Across four equally weighted workloads, the policy delivered 2.38\% higher throughput and 0.75\% longer 95th-percentile response time than that split. All-iGPU also reached 81.5\% recall. Relative to this simpler baseline, the policy increased throughput by 1.2\% for one client and 1.5\% for two.
+\end{abstract}
+
+\section{Introduction}
+An edge machine with an iGPU and an NPU can execute two model calls at once. In retrieval-augmented question answering, one opportunity arises when the generator is answering a question and the next question's passages are ready to rerank. A second opportunity exists even for a single query because each candidate passage can be scored independently. Both forms of overlap look attractive until the two processors compete for shared memory or return scores that rank passages differently. A faster reranker can change the evidence available to the generator.
+
+We ask two questions. First, which stages justify moving work away from the iGPU on this machine? Second, can a placement chosen for the traffic pattern improve complete answers over a fixed placement chosen on development data? We measure completed requests per second, response time including queueing, and which supporting passages survive each placement.
+
+Phase 1 measured embedding, reranking, and generation on each processor. Generation dominated response time, while embedding took only a few milliseconds. Reranking fell between them and offered an independent unit of work in each question--passage pair. In Phase 2, we kept generation and embedding on the iGPU, compared whole-reranker offload with splitting the candidate batch, and evaluated the resulting policy on questions excluded from development. Splitting a single stage gave us a placement choice beyond the original 27 whole-stage mappings.
+
+\section{System and profiling}
+\lead{Application} We ran OpenVINO 2026.4.1 and OpenVINO GenAI on an ASUS NUC 16 Pro with an Intel Core Ultra 7 356H, Arc iGPU, NPU, and 96\,GB of shared DRAM. For each question, BGE-small-en-v1.5 produces an embedding. CPU cosine search retrieves the 20 nearest passages from a precomputed index. BGE-reranker-base scores the question paired with each passage. Qwen2.5-1.5B-Instruct receives the three highest-ranked passages and generates a short answer with greedy decoding, capped at 32 new tokens. Both encoders use FP16 model exports. The generator uses symmetric, channel-wise INT4 weights. Index construction is offline. CPU search is part of every timed request, including those we call all-iGPU.
+
+\lead{Measurement} We measured all nine stage/device pairs and all $3^3=27$ assignments of the three models. To isolate input effects, we varied embedding batch size (1, 8, 32), reranking candidate count (10--100), and generation prompt length (256 to roughly 4,000 tokens). We swept output length on the iGPU and used 128 output tokens for the cross-device generation comparison. The main whole-stage end-to-end trials used 100 SQuAD development questions~\cite{squad} with a 25,880-passage Wikipedia index. The main iGPU-generation mappings had three rounds. Other mappings had one or two.
+
+We verified encoder placement through the runtime's reported execution devices and checked device activity with iGPU cycle and NPU busy counters. The generation API lacked the same placement field, making the counters especially important. All nine tested pairs executed on the intended device. We recorded compilation and model loading separately from warm inference. For example, the NPU reranker took 68\,s to load with a cold compile and 0.12\,s with a warm cache in the Phase 1 setup. That difference favors leaving the selected models resident.
+
+\begin{table}[tb]
+\centering\small
+\caption{Whole-stage profiling on the NUC. End-to-end rows keep embedding on the iGPU and use 20 candidates. Values are warm medians in milliseconds.}
+\label{tab:profile}
+\begin{tabular}{@{}lrrr@{}}\toprule
+Isolated measurement & CPU & iGPU & NPU\\\midrule
+Embed one query & 7.8 & 1.4 & 2.4\\
+Rerank 20 candidates & 2,092 & 129 & 173\\
+Rerank 50 candidates & 5,180 & 276 & 434\\
+First token, 1k-token prompt & 2,932 & 146 & 771\\\midrule
+\multicolumn{4}{@{}l}{End-to-end median by reranker / generator}\\
+\multicolumn{3}{@{}l}{iGPU / iGPU} & 437\\
+\multicolumn{3}{@{}l}{NPU / iGPU} & 573\\
+\multicolumn{3}{@{}l}{iGPU / NPU} & 843\\\bottomrule
+\end{tabular}
+\end{table}
+
+\lead{What determined placement} Table~\ref{tab:profile} shows the cost of moving an entire stage. With one request at a time, moving the generator to the NPU nearly doubled the median. Moving the reranker added 136\,ms. Across embedding devices, the largest spread in medians with reranking and generation held fixed was 28\,ms. The small cost of embedding and the large cost of moving generation narrowed the search to the reranker.
+
+We also measured interference directly. The iGPU generator took 14.0\,ms per output token alone and 22.1\,ms with a concurrent NPU reranker. Moving the reranker from a Python thread to a separate process produced the same slowdown. A tokenize-only load gave 14.2\,ms per token. These controls are consistent with contention for shared hardware resources, including memory bandwidth. They explain why adding isolated stage times would miss part of the cost of overlap. Shared DRAM still entails host work. Phase 1 measured 3--13\,ms for iGPU reranker input copies and 8--35\,ms for reranker tokenization.
+
+\section{Designing the split reranker}
+Our first policy moved the entire reranker to the NPU at high offered load. Closed-loop development runs suggested that NPU reranking could overlap iGPU generation. In a subsequent test on 150 held-out HotpotQA questions~\cite{hotpot}, the high-load rule increased p95 response time by 10.9\% at 2.5 offered requests/s. It also lost eight percentage points of supporting-passage recall. In a closed loop, a slow response delays the next arrival from that client. Independent arrivals continue to build a queue. Results from the first traffic pattern proved a poor guide to the second.
+
+\lead{Dividing candidate pairs} We tokenize the 20 pairs once, sort by tokenized length, and send selected indices to the NPU while a second branch scores the rest on the iGPU. A worker thread launches NPU inference and the main branch runs iGPU inference. After both finish, we restore scores to their original candidate indices, choose the top three, and construct the prompt. We write a split as iGPU/NPU, so 15/5 assigns five passages to the NPU. In the 15/5 strategy each branch uses a 128-token static shape when all its pairs fit, and 256 otherwise. The final 18/2 strategies use 256-token shapes. These comparisons include the effects of both batching and shape selection.
+
+On 350 held-out questions, sending the five shortest pairs to the NPU increased two-client throughput by about 5\%. Recall fell by about 5.8 percentage points. To investigate, we saved token IDs and masks for the same retrieved pairs and compared individual scores before generation. On the iGPU, reversing a 20-pair batch left all 6,000 restored scores unchanged. For the five-row NPU shape at 128 tokens, reversing eligible groups and restoring passage order produced a mean absolute score change of 1.20 across 692 eligible pairs. Some groups required padding, so this comparison includes changes in how those groups were packed. It establishes sensitivity to the tested layout. The underlying compiler or driver cause remains open.
+
+\lead{Protecting the ranking} One approach put four real pairs in positions of a ten-row NPU batch whose scores had tracked iGPU scores on development data. The remaining positions held duplicates. This preserved recall on a separate cohort, but executing ten rows for four useful pairs was costly. At 2.5 offered requests/s on the November 29 cohort, this placement raised p95 by 32.8\% over all-iGPU.
+
+A second approach offloaded only two pairs. For long pairs, we fitted an affine map from NPU scores to the iGPU score scale on development data. After merging scores, the iGPU rechecks either offloaded pair whose corrected score is within 1.10 score units of the provisional third-place cutoff. A small error near that boundary can displace a passage in the prompt. A short-pair variant simply merges the raw scores. On a separate set of 200 HotpotQA questions, the short-pair rule preserved the iGPU top-three set on every question in the two-client test. We also replayed the baseline prompt and output length on this cohort. This control separated placement effects from generation time saved when a different prompt happened to produce a shorter answer.
+
+\begin{table}[tb]
+\centering\small
+\caption{Frozen deployment rules. The runner chooses once before model setup. Which pairs are longest or shortest depends on the incoming question.}
+\label{tab:rules}
+\begin{tabular}{@{}lp{1.91in}@{}}\toprule
+Traffic & Reranking decision\\\midrule
+One client & 18/2, two longest on NPU. Calibrate and recheck near cutoff.\\
+Two clients & 18/2, two shortest on NPU. Merge raw scores.\\
+Poisson arrivals & 20/0. Score all pairs on iGPU at both offered rates.\\\bottomrule
+\end{tabular}
+\end{table}
+
+Table~\ref{tab:rules} gives the rules frozen before the final evaluation. Each branch stays resident. For a question with eighteen short passages and two long ones, the sequential rule offloads the long pair inputs and may recheck them. The two-client rule offloads two short inputs and frees the iGPU to work on generation without a recheck.
+
+\section{Final evaluation}
+\lead{Choosing the fixed comparator} We screened six split sizes: 20/0, 18/2, 16/4, 15/5, 12/8, and 10/10. Including both 18/2 methods gave seven fixed implementations. Each ran on the same 60 SQuAD development questions under four workloads and two seeds, for 56 trials. The workloads were one sequential client, two clients that each submit their next request on completion, and independent Poisson arrivals at 1.0 and 2.5 requests/s. The two Poisson rates describe offered traffic. We measured achieved throughput from completed requests and elapsed time.
+
+To select one static comparator for the entire mix, we allowed a development recall loss of at most one percentage point and an answer F1 loss of at most two points relative to all-iGPU in each workload. For each eligible method, we divided its p95 by the matched iGPU p95, then averaged ratios across seeds and workloads. Table~\ref{tab:selection} shows why 15/5 advanced. The 12/8 split had a slightly shorter tail but missed both quality thresholds. Moving half the candidates to the NPU reduced relative p95 the most and lost 6.7 recall points in its worst workload. The number of candidates offloaded alone was a poor predictor of a usable placement.
+
+\begin{table}[tb]
+\centering\small
+\caption{Development selection across four workloads. The p95 ratio averages matched comparisons with all-iGPU (lower is better). Quality columns show the lowest workload-level difference from all-iGPU in percentage points.}
+\label{tab:selection}
+\begin{tabular}{@{}lrrrr@{}}\toprule
+iGPU/NPU method & p95 ratio & Recall & F1 & Eligible\\\midrule
+20/0 & 1.000 & 0.0 & 0.0 & Yes\\
+18/2 shortest & 1.006 & +1.7 & +2.2 & Yes\\
+18/2 longest & 0.987 & 0.0 & 0.0 & Yes\\
+16/4 packed & 1.091 & 0.0 & 0.0 & Yes\\
+\textbf{15/5 adaptive} & \textbf{0.970} & +1.7 & +2.0 & Yes\\
+12/8 shortest & 0.966 & $-$3.3 & $-$4.3 & No\\
+10/10 shortest & 0.919 & $-$6.7 & $-$1.2 & No\\\bottomrule
+\end{tabular}
+\end{table}
+
+\lead{Held-out test} We sampled 100 fresh questions from HotpotQA's distractor validation set, excluding the 700 IDs used in earlier evaluations and checking normalized question text. We added all of each question's supplied context paragraphs, including distractors, to the base index and deduplicated by title and text. This added 979 passages, bringing the test index to 26,859. We fixed question identities across rounds and used three seeds to vary question order and arrival traces. We rotated execution order across trials. Five configurations (policy, all-iGPU, both fixed 18/2 methods, and fixed 15/5) ran under four workloads and three seeds. This gave 60 trials and 6,000 measured answers to 100 distinct questions.
+
+Recall@3 is the fraction of a question's gold supporting passages in the three sent to the generator, averaged across questions. Answer F1 measures token overlap with reference answers. Response time runs from arrival to answer completion, including queueing, CPU retrieval, transfers, reranking, and generation. We compare throughput and p95 with the same seed's baseline, then average percentage changes with equal weight across workloads. For absolute p95 within a workload, we pool responses across seeds. For quality intervals, we first average paired differences across seeds for each question and bootstrap the 100 distinct questions 3,000 times.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[x=.83cm,y=.26cm,font=\small]
+\foreach \v in {74,76,78,80,82}{
+  \draw[black!20] (.1,\v-74)--(5.1,\v-74);
+  \node[anchor=east] at (.1,\v-74) {\v};
+}
+\node[rotate=90] at (-1.0,4) {Recall@3 (\%)};
+\draw[inkblue,line width=1.1pt] (1.2,4.333)--(4.2,7.5);
+\draw[graphgray,dashed,line width=1.1pt] (1.2,6)--(4.2,1.5);
+\foreach \x/\y in {1.2/4.333,4.2/7.5}{\fill[inkblue] (\x,\y) circle[radius=2.2pt];}
+\foreach \x/\y in {1.2/6,4.2/1.5}{\draw[graphgray,fill=white,line width=.8pt] (\x,\y) circle[radius=2.2pt];}
+\node[below] at (1.2,-.3) {Development};
+\node[below] at (4.2,-.3) {Held out};
+\draw[inkblue,thick] (.35,9.8)--(.9,9.8); \node[right] at (.9,9.8) {All-iGPU};
+\draw[graphgray,dashed,thick] (2.8,9.8)--(3.35,9.8); \node[right] at (3.35,9.8) {Fixed 15/5};
+\end{tikzpicture}
+\caption{Two-client retrieval quality. On the 60 SQuAD development questions, fixed 15/5 edged out all-iGPU (80.0\% vs.\ 78.3\%). Their order reversed on the 100 held-out HotpotQA questions (75.5\% vs.\ 81.5\%). Compare devices within each cohort.}
+\label{fig:quality}
+\end{figure}
+
+\section{Results}
+\begin{figure}[t]
+\centering
+% Ranges and means from results/phase2/dec02-policy-comparisons.csv.
+\begin{tikzpicture}[x=.19cm,y=.49cm,font=\small]
+\foreach \x in {-10,-5,0,5,10,15} {
+  \draw[black!17] (\x,.55)--(\x,4.42);
+  \node[below] at (\x,.55) {\x};
+}
+\draw[black!68] (0,.55)--(0,4.42);
+\foreach \y/\name/\lo/\hi/\avg in {4/One client/.350/.595/.505,3/Two clients/-1.072/1.019/.103,2/Poisson 1.0/-8.619/4.658/-2.223,1/Poisson 2.5/-2.879/15.194/4.613} {
+  \node[anchor=east] at (-10.4,\y) {\name};
+  \draw[graphgray,line width=1pt] (\lo,\y)--(\hi,\y);
+  \draw[graphgray] (\lo,\y-.11)--(\lo,\y+.11) (\hi,\y-.11)--(\hi,\y+.11);
+  \fill[inkblue] (\avg,\y) circle[radius=2.4pt];
+}
+\node at (2.5,-.77) {Change in p95 response time (\%)};
+\end{tikzpicture}
+\caption{Policy relative to fixed 15/5 on fresh HotpotQA questions. Dots give mean paired changes. Lines span the three seed-level observations. Negative values mean shorter tails.}
+\label{fig:tails}
+\end{figure}
+\lead{Which placements preserved evidence?} The policy recovered 81.5\% of supporting passages in every workload. Fixed 15/5 recovered 75.5\%, although it had exceeded the development recall of all-iGPU (Figure~\ref{fig:quality}). In the two-client comparison, the 95\% paired bootstrap interval for the six-point difference was 2.5 to 9.5 points. The policy and 15/5 passed the same three passages to generation on only 71\% of those questions, despite identical candidate lists. Answer F1 rose from 0.274 to 0.312, a gain of 3.8 points (95\% interval 0.7 to 7.3 points). In sequential traffic, the recheck rule reached 0.316 F1. All-iGPU attained 0.312 F1 and 81.5\% recall. Conservative offload largely retained the quality of the iGPU reference on this cohort.
+
+\lead{Throughput and tail latency} Relative to fixed 15/5, the policy served 4.4\% more requests/s for one client and 4.3\% more for two. The corresponding p95 changes were small: 0.5\% and 0.1\% longer, respectively. Under the lighter Poisson load, throughput was effectively determined by the arrival rate. Under the heavier load, the all-iGPU policy's mean paired p95 was 4.6\% longer than fixed 15/5. Figure~\ref{fig:tails} shows how strongly the bursty comparisons varied by seed. The overall result was 2.38\% higher throughput and 0.75\% longer p95, with equal weight for each workload. Retrieval improved in every workload. Tail latency varied.
+
+\begin{table}[tb]
+\centering\small
+\caption{Final two-client workload. Throughput and F1 are means. P95 pools 300 responses per configuration. RSS is maximum sampled process memory. Fixed 18/2 shortest is an independent run of the policy's own choice.}
+\label{tab:clients}
+\begin{tabular}{@{}lrrrr@{}}\toprule
+Reranking & req/s & p95 (s) & F1 & RSS (GiB)\\\midrule
+All-iGPU & 2.651 & 1.132 & .312 & 2.11\\
+Fixed 15/5 & 2.581 & 1.125 & .274 & 4.43\\
+Fixed 18/2 shortest & 2.690 & 1.121 & .312 & 3.13\\
+Fixed 18/2 longest & 2.706 & 1.125 & .316 & 3.55\\
+Policy & 2.691 & 1.126 & .312 & 3.16\\\bottomrule
+\end{tabular}
+\end{table}
+
+\lead{When is the policy worth deploying?} Compared with all-iGPU, the policy increased throughput by 1.2\% for one client and 1.5\% for two. Table~\ref{tab:clients} shows the memory cost. Two-client peak process RSS increased from 2.11 to 3.16\,GiB. In that workload the policy's mean reranker setup time was 7.55\,s, whereas its median one-time lookup took 771\,ns. A device starting frequently would spend far more time loading its chosen models than selecting the rule. For a memory-constrained deployment, all-iGPU offers nearly the same throughput at the same recall.
+
+The final experiment also tested alternatives to the bursty default. At 2.5 offered requests/s, fixed 18/2 longest achieved a pooled p95 of 6.49\,s versus 7.21\,s for the policy, with equal recall. Peak RSS rose from 2.11 to 3.54\,GiB. Fixed 15/5 had an even shorter pooled p95 of 6.29\,s, with the lower recall described above. The long-pair rule is a candidate for high-load deployments that can spare the memory. We observed this result after the policy was frozen, so changing the default warrants a new evaluation.
+
+\section{Engineering lessons and limits}
+\lead{Timing the intended work} Reusing the same synthetic prompt can let the generation runtime reuse a prefix. We reran the generation sweep with fresh prompts so that prefill measurements represented new input. In the November replay control, we fixed the prompt and output length to make generation comparable even when rerankers selected different evidence. These controls distinguish prefix reuse from changes in ranking.
+
+\lead{Making failures visible} A successful model compile did not guarantee useful execution. An early quantized generation export produced unusable NPU output. Symmetric INT4 weights allowed us to compare the same export across devices. A later configuration with generation and another NPU model in one process failed at first inference. Running the generator in a separate process allowed those whole-stage measurements to proceed. An isolated five-row, 256-token reranker diagnostic also failed twice, although the end-to-end 15/5 configuration completed. We recorded the diagnostic failure alongside the successful end-to-end runs.
+
+Shared-disk pressure paused the final controller. Because each trial had a unique file and completion record, we could resume with the same frozen comparator and seeds and verify matched question order and candidate IDs afterward. Model setup times reflect the cache state of each trial. This experience made the request-level records essential for verifying that all paired trials contained the same work.
+
+\lead{Scope} We evaluated one edge machine, one model per stage, and a final cutoff of three passages out of 20. The 6,000 held-out answers provide repeated timings but only 100 distinct questions for quality analysis. SQuAD and HotpotQA differ in their information needs. Passing a development threshold gave limited protection against a shift in which passage was displaced. Three timing seeds give little precision for bursty tail latency. We measured process memory and device activity but lacked reliable energy measurements. Energy efficiency remains an open question.
+
+\section{Related work}
+CoDL partitions neural-network operators between a mobile CPU and GPU and predicts their concurrent latency~\cite{codl}. We can split at a coarser boundary because the reranker already treats each passage as a separate input. That avoids dividing an operator, but introduces a ranking problem when scores from different devices share a top-three cutoff. PRETZEL uses visibility into prediction pipelines to optimize across operators and models~\cite{pretzel}. Our measurements likewise required the full pipeline: time saved in reranking could be offset during generation or in an arrival queue. INFaaS selects model variants and hardware for inference subject to performance and accuracy goals~\cite{infaas}. Our deployment fixes the model exports and selects a placement once per traffic class on one machine. Even in that smaller search space, the ranking-quality check changed which fixed baseline we selected.
+
+\section{Conclusion}
+On this NUC, the iGPU was a strong home for embedding and generation. Splitting two reranking pairs onto the NPU retained the iGPU's retrieval quality with a small throughput benefit at low concurrency. A more aggressive fixed split looked preferable on development questions and lost six recall points on fresh questions. Choosing between the placements depends on how much supporting evidence survives the split, the resident memory cost of the second branch, and the response tail under the expected arrivals.
+
+\clearpage
+\begin{thebibliography}{9}\setlength{\itemsep}{3pt}
+\bibitem{squad} P. Rajpurkar, J. Zhang, K. Lopyrev, and P. Liang. \href{https://aclanthology.org/D16-1264/}{SQuAD: 100,000+ Questions for Machine Comprehension of Text}. EMNLP, 2016.
+\bibitem{hotpot} Z. Yang et al. \href{https://aclanthology.org/D18-1259/}{HotpotQA: A Dataset for Diverse, Explainable Multi-hop Question Answering}. EMNLP, 2018.
+\bibitem{codl} F. Jia et al. \href{https://www.microsoft.com/en-us/research/publication/codl-efficient-cpu-gpu-co-execution-for-deep-learning-inference-on-mobile-devices-2/}{CoDL: Efficient CPU-GPU Co-execution for Deep Learning Inference on Mobile Devices}. ACM MobiSys, 2022.
+\bibitem{pretzel} Y. Lee et al. \href{https://www.usenix.org/conference/osdi18/presentation/lee}{PRETZEL: Opening the Black Box of Machine Learning Prediction Serving Systems}. USENIX OSDI, 2018.
+\bibitem{infaas} F. Romero, Q. Li, N. J. Yadwadkar, and C. Kozyrakis. \href{https://www.usenix.org/conference/atc21/presentation/romero}{INFaaS: Automated Model-less Inference Serving}. USENIX ATC, 2021.
+\end{thebibliography}
+\end{document}
